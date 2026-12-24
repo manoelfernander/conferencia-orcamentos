@@ -65,18 +65,22 @@ async function redis(c, comandos) {
 }
 async function contar(c, visitante) {
   const dia = hoje(), geral = `conf:${dia}:total`, dele = `conf:${dia}:${createHash('sha256').update(dia + visitante).digest('hex').slice(0, 16)}`;
-  let mais;
-  if (c.kvUrl && c.kvChave) mais = async k => (await redis(c, [['INCR', k], ['EXPIRE', k, 172800]]))[0];
+  let mais, menos;
+  if (c.kvUrl && c.kvChave) {
+    mais = async k => (await redis(c, [['INCR', k], ['EXPIRE', k, 172800]]))[0];
+    menos = () => redis(c, [['DECR', dele], ['DECR', geral]]);
+  }
   else {
     for (const k of memoria.keys()) if (!k.startsWith(`conf:${dia}:`)) memoria.delete(k);
     mais = k => { memoria.set(k, (memoria.get(k) || 0) + 1); return memoria.get(k); };
+    menos = () => [dele, geral].forEach(k => memoria.has(k) && memoria.set(k, memoria.get(k) - 1));
   }
   // primeiro o visitante: quem passa do próprio limite não consome o limite dos outros
-  return await mais(dele) <= c.limiteVisitante && await mais(geral) <= c.limiteDia;
+  return await mais(dele) <= c.limiteVisitante && await mais(geral) <= c.limiteDia ? menos : null; // menos: devolve a página se o Google não leu
 }
 
 // ---------- Gemini ----------
-class Falha extends Error { constructor(status, code, texto, espera) { super(texto); Object.assign(this, { status, code, espera }); } }
+class Falha extends Error { constructor(status, code, texto, espera, devolve = true) { super(texto); Object.assign(this, { status, code, espera, devolve }); } }
 
 async function chamar(c, partes, comEsquema) {
   const generationConfig = comEsquema ? { responseFormat: { text: { mimeType: 'application/json', schema: ESQUEMA } } } : { responseMimeType: 'application/json' };
@@ -84,10 +88,10 @@ async function chamar(c, partes, comEsquema) {
   try {
     r = await fetch(`${c.base}/models/${encodeURIComponent(c.modelo)}:generateContent`, {
       method: 'POST', headers: { 'x-goog-api-key': c.chave, 'content-type': 'application/json' },
-      body: JSON.stringify({ contents: [{ role: 'user', parts: partes }], generationConfig }), signal: AbortSignal.timeout(130_000)
+      body: JSON.stringify({ contents: [{ role: 'user', parts: partes }], generationConfig }), signal: AbortSignal.timeout(280_000)
     });
     corpo = await r.json().catch(() => ({}));
-  } catch (e) { console.error('Gemini sem resposta:', e.name); throw new Falha(504, 'ocupado', 'A IA demorou demais para responder.', 5); }
+  } catch (e) { console.error('Gemini sem resposta:', e.name); throw e.name === 'TimeoutError' ? new Falha(504, 'ocupado', 'O Gemini passou de 4 min sem responder', 5, false) : new Falha(503, 'ocupado', 'Falha na conexão com o Gemini', 8); }
   if (r.ok) return corpo;
 
   const erro = corpo.error || {}, det = Array.isArray(erro.details) ? erro.details : [];
@@ -96,9 +100,9 @@ async function chamar(c, partes, comEsquema) {
     const porDia = /per ?day/i.test(JSON.stringify(det) + erro.message);
     if (porDia) throw new Falha(429, 'limite_google', 'A cota diária gratuita do Gemini acabou.');
     const seg = parseFloat(det.find(d => d.retryDelay)?.retryDelay) || 20;
-    throw new Falha(503, 'ocupado', 'A IA está com muitos pedidos agora.', Math.min(60, Math.ceil(seg) + 1));
+    throw new Falha(503, 'ocupado', 'Limite de pedidos por minuto do Gemini (erro 429)', Math.min(60, Math.ceil(seg) + 1));
   }
-  if (r.status >= 500) throw new Falha(503, 'ocupado', 'A IA está instável agora.', 8);
+  if (r.status >= 500) throw new Falha(503, 'ocupado', `${r.status === 503 ? 'Gemini sobrecarregado' : 'Gemini instável'} (erro ${r.status})`, 8);
   const chaveRuim = [401, 403].includes(r.status) || /API[_ ]KEY/i.test(JSON.stringify(erro));
   if (r.status === 400 && comEsquema && !chaveRuim) return chamar(c, partes, false); // o formato também está descrito nas instruções
   if (chaveRuim) throw new Falha(500, 'configuracao', 'A chave do Gemini não foi aceita.');
@@ -108,10 +112,10 @@ async function chamar(c, partes, comEsquema) {
 function interpretar(corpo) {
   const cand = corpo.candidates?.[0];
   const texto = (cand?.content?.parts || []).filter(p => !p.thought && typeof p.text === 'string').map(p => p.text).join('');
-  if (cand?.finishReason && cand.finishReason !== 'STOP') { console.error('Gemini parou por', cand.finishReason); throw new Falha(502, 'resposta_invalida', 'A IA não terminou a leitura desta página.'); }
+  if (cand?.finishReason && cand.finishReason !== 'STOP') { console.error('Gemini parou por', cand.finishReason); throw new Falha(502, 'resposta_invalida', 'A IA não terminou a leitura desta página.', undefined, false); }
   try { const j = JSON.parse(texto.replace(/^\s*```(?:json)?|```\s*$/g, '')); if (j && Array.isArray(j.itens)) return j; } catch { /* cai no erro abaixo */ }
   console.error('Resposta fora do formato, com', texto.length, 'caracteres');
-  throw new Falha(502, 'resposta_invalida', 'A IA respondeu fora do formato esperado.');
+  throw new Falha(502, 'resposta_invalida', 'A IA respondeu fora do formato esperado.', undefined, false);
 }
 
 // ---------- entrada ----------
@@ -139,11 +143,12 @@ export async function POST(req) {
     const { pagina, total, imagens, orientacoes } = validar(p);
 
     const visitante = req.headers.get('x-real-ip') || req.headers.get('x-forwarded-for')?.split(',')[0] || 'local';
-    let pode; try { pode = await contar(c, visitante); } catch (e) { console.error(e.message); throw new Falha(503, 'contador', 'O controle de uso está fora do ar.'); } // sem contador, não gasta
-    if (!pode) throw new Falha(429, 'limite_dia', 'O limite de leituras de hoje foi atingido.');
+    let devolver; try { devolver = await contar(c, visitante); } catch (e) { console.error(e.message); throw new Falha(503, 'contador', 'O controle de uso está fora do ar.'); } // sem contador, não gasta
+    if (!devolver) throw new Falha(429, 'limite_dia', 'O limite de leituras de hoje foi atingido.');
 
     const partes = [...imagens.map(data => ({ inlineData: { mimeType: 'image/jpeg', data } })), { text: instrucoes(pagina, total, orientacoes) }];
-    return resposta({ modelo: c.modelo, leitura: interpretar(await chamar(c, partes, true)) });
+    try { return resposta({ modelo: c.modelo, leitura: interpretar(await chamar(c, partes, true)) }); }
+    catch (e) { if (e.devolve) await Promise.resolve(devolver()).catch(() => {}); throw e; } // tentativa que o Google recusou não gasta o limite
   } catch (e) {
     if (e instanceof Falha) return resposta({ erro: e.message, code: e.code, espera: e.espera }, e.status);
     console.error('Erro inesperado:', e?.message);

@@ -78,15 +78,19 @@ async function lerDoc(d) {
   const pdf = await pdfjsLib.getDocument({ data: bytes, isEvalSupported: false }).promise;
   if (pdf.numPages > MAX.paginas) throw new Error(`O PDF tem ${pdf.numPages} páginas. O limite é ${MAX.paginas}.`);
   d.paginas = await Motor.abrir(pdf, ocr, (n, t) => passoA(`Leitura pelo código: página ${n} de ${t}`, 5 + 30 * n / t));
-  let leitura = d.refazer ? null : guarda.ler('lei:' + d.sha);
-  d.origem = leitura ? 'salva' : 'vivo'; d.refazer = false;
+  // a leitura guardada do case só entra quando a pessoa pede; nunca sozinha
+  const guardada = await fetch('leitura-reserva.json').then(x => x.json()).catch(() => null);
+  d.temReserva = guardada?.sha256 === d.sha;
+  let leitura = d.usarReserva && d.temReserva ? guardada.leitura : d.refazer ? null : guarda.ler('lei:' + d.sha);
+  d.origem = d.usarReserva && d.temReserva ? 'reserva' : leitura ? 'salva' : 'vivo'; d.refazer = d.usarReserva = false;
   if (!leitura) {
-    try { leitura = await IA.ler(d.paginas, problemas.filter(p => p.usar), (n, t, s) => passoA(s ? `A IA pediu para esperar ${s} s. ${n} de ${t} páginas prontas` : `Leitura pela IA: ${n} de ${t} páginas prontas`, 35 + 60 * n / t)); guarda.por('lei:' + d.sha, leitura); }
-    catch (e) {
-      const r = await fetch('leitura-reserva.json').then(x => x.json()).catch(() => null);
-      if (r?.sha256 !== d.sha) throw e;
-      leitura = r.leitura; d.origem = 'reserva'; d.falha = mensagem(e).replace(/\.$/, '');
-    }
+    d.parar = new AbortController(); d.prontas ||= []; d.gasto ||= 0; d.inicio = Date.now();
+    const relogio = setInterval(() => { const e = $('tempo-' + docs.indexOf(d)); if (e) e.textContent = duracao(tempoDe(d)); }, 1000);
+    try {
+      leitura = await IA.ler(d.paginas, problemas.filter(p => p.usar), d.prontas, d.parar.signal, (n, t, a) => passoA(`${a ? `${a.motivo}. Tentativa ${a.vez + 1} em ${a.s} s` : 'Leitura pela IA'} · ${n} de ${t} páginas prontas`, 35 + 60 * n / t));
+      leitura.segundos = tempoDe(d); d.prontas = null; d.gasto = 0; guarda.por('lei:' + d.sha, leitura);
+    } catch (e) { d.gasto = tempoDe(d); throw e; }
+    finally { clearInterval(relogio); d.inicio = 0; d.parar = null; }
   }
   passoA('Aplicando as regras', 97);
   const { linhas, avisos } = Motor.aplicar(leitura, d.paginas), dec = guarda.ler('dec:' + d.sha) || {};
@@ -95,10 +99,13 @@ async function lerDoc(d) {
   registro = null;
   d.texto = `${pl(linhas.length, 'linha', 'linhas')}, ${pl(linhas.filter(pendente).length, 'pendência', 'pendências')}`;
 }
+const tempoDe = d => (d.gasto || 0) + (d.inicio ? Math.round((Date.now() - d.inicio) / 1000) : 0);
+const duracao = s => s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`;
 const ORIGEM = { vivo: 'Lido pela IA agora', salva: 'Leitura salva neste navegador', reserva: 'Leitura guardada do case' };
+const origemDe = d => ORIGEM[d.origem] + (d.origem !== 'reserva' && d.leitura.segundos ? ` em ${duracao(d.leitura.segundos)} · ${d.leitura.lido_por}` : '');
 function desenharArquivos() {
-  $('lista-arquivos').innerHTML = docs.map((d, i) => `<div class="arq"><div><b>${esc(d.nome)}</b><br><span class="peq ${d.estado === 'erro' ? 'erro' : 'suave'}">${esc(d.texto)}${d.estado === 'pronto' ? ' · ' + ORIGEM[d.origem] : ''}</span></div>
-<div>${d.estado === 'erro' || (d.estado === 'pronto' && d.origem !== 'vivo') ? `<button class="bt lk" data-refazer="${i}">${d.estado === 'erro' ? 'Tentar de novo' : 'Ler de novo com a IA'}</button> ` : ''}${d.estado === 'lendo' ? '' : `<button class="bt lk" data-tirar="${i}">Remover</button>`}</div>
+  $('lista-arquivos').innerHTML = docs.map((d, i) => `<div class="arq"><div><b>${esc(d.nome)}</b><br><span class="peq ${d.estado === 'erro' ? 'erro' : 'suave'}">${esc(d.texto)}${d.estado === 'pronto' ? ' · ' + esc(origemDe(d)) : d.estado === 'erro' && d.gasto ? ` Tempo de IA: ${duracao(d.gasto)}.` : ''}</span></div>
+<div>${d.parar ? `<b id="tempo-${i}" aria-live="off" style="font-variant-numeric:tabular-nums">${duracao(tempoDe(d))}</b> <button class="bt" data-parar="${i}">Parar</button>` : ''}${d.estado === 'erro' && d.temReserva ? `<button class="bt lk" data-reserva="${i}">Usar a leitura guardada</button> ` : ''}${d.estado === 'erro' || (d.estado === 'pronto' && d.origem !== 'vivo') ? `<button class="bt lk" data-refazer="${i}">${d.estado === 'erro' ? 'Tentar de novo' : 'Ler de novo com a IA'}</button> ` : ''}${d.estado === 'lendo' ? '' : `<button class="bt lk" data-tirar="${i}">Remover</button>`}</div>
 ${d.estado === 'lendo' ? `<div class="barra"><i style="width:${d.pct}%"></i></div>` : ''}</div>`).join('');
   $('ir-conferir').hidden = !docs.some(d => d.estado === 'pronto') || docs.some(d => d.estado === 'lendo' || d.estado === 'fila');
 }
@@ -114,7 +121,7 @@ function desenharConferir() {
   $('tit-conferir').textContent = p ? `${pl(p, 'preço espera', 'preços esperam')} sua decisão` : 'Nenhuma pendência';
   $('sub-conferir').textContent = `${pl(t.length, 'linha lida', 'linhas lidas')} em ${pl(docs.filter(d => d.estado === 'pronto').length, 'arquivo', 'arquivos')}. Os liberados e os alertas também podem ser alterados.`;
   const av = docs.filter(d => d.estado === 'pronto').flatMap(d => d.avisos.map(a => [d, a]));
-  $('avisos').innerHTML = docs.filter(d => d.origem === 'reserva').map(d => `<div class="aviso-res"><b>${esc(d.nome)}: leitura guardada.</b> A IA não respondeu (${esc(d.falha)}), então a tela usa a leitura feita antes para este PDF. A conferência e as regras rodaram agora.</div>`).join('')
+  $('avisos').innerHTML = docs.filter(d => d.origem === 'reserva').map(d => `<div class="aviso-res"><b>${esc(d.nome)}: leitura guardada.</b> Você escolheu usar a leitura feita antes para este PDF, sem chamar a IA agora. A conferência e as regras rodaram agora.</div>`).join('')
     + (av.length ? `<div class="avisos"><b>Confira no PDF: a IA pode ter pulado algo</b><ul>${av.map(([d, a]) => `<li>${docs.length > 1 ? esc(d.fornecedor) + ': ' : ''}${esc(a)}</li>`).join('')}</ul></div>` : '');
   const fs = [['pendentes', 'Pendentes'], ...ORDEM.map(s => [s, NOME[s]]), ['decididos', 'Decididos por você']];
   if (filtro === 'pendentes' && !p && !atual) filtro = 'Alerta';
@@ -237,8 +244,9 @@ guardarProb();
 $('arquivos').onchange = e => { receber(e.target.files); e.target.value = ''; };
 for (const ev of ['dragover', 'dragleave', 'drop']) $('solta').addEventListener(ev, e => { e.preventDefault(); $('solta').classList.toggle('sobre', ev === 'dragover'); if (ev === 'drop') receber(e.dataTransfer.files); });
 $('lista-arquivos').onclick = e => {
-  const r = e.target.dataset.refazer, x = e.target.dataset.tirar;
-  if (r !== undefined) { Object.assign(docs[r], { estado: 'fila', texto: 'Na fila', refazer: true }); atual = null; desenharArquivos(); processar(); }
+  const r = e.target.dataset.refazer ?? e.target.dataset.reserva, x = e.target.dataset.tirar, p = e.target.dataset.parar;
+  if (p !== undefined) docs[p].parar?.abort();
+  if (r !== undefined) { Object.assign(docs[r], { estado: 'fila', texto: 'Na fila', refazer: true, usarReserva: e.target.dataset.reserva !== undefined }); atual = null; desenharArquivos(); processar(); }
   if (x !== undefined) { docs.splice(x, 1); atual = null; $('erro-envio').textContent = ''; desenharArquivos(); }
 };
 $('ir-conferir').onclick = () => { filtro = 'pendentes'; atual = null; ir(1); };

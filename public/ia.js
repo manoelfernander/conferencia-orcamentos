@@ -7,7 +7,6 @@ const IA = (() => {
     let b; for (const q of [0.88, 0.75, 0.6, 0.45]) { b = await jpeg(tela, q); if (b.size <= 1.5e6) break; }
     return new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = no; r.readAsDataURL(b); });
   }
-  const pausa = s => new Promise(r => setTimeout(r, s * 1000));
   const lista = v => Array.isArray(v) ? v : [];
   const txt = v => v === null || v === undefined ? '' : String(v).trim();
 
@@ -26,36 +25,46 @@ const IA = (() => {
     return r;
   }
 
-  async function pedir(corpo, avisar) {
-    let fora = 0, espera = 0;
+  const parou = () => Object.assign(new Error('Leitura parada.'), { code: 'parada' });
+  const pausa = (s, sinal) => new Promise((ok, no) => {
+    if (sinal.aborted) return no(parou());
+    const fim = () => { clearTimeout(t); no(parou()); }, t = setTimeout(() => { sinal.removeEventListener('abort', fim); ok(); }, s * 1000);
+    sinal.addEventListener('abort', fim, { once: true });
+  });
+  // IA ocupada: tenta de novo sem limite, até responder ou a pessoa parar. Outros erros: poucas tentativas.
+  async function pedir(corpo, sinal, avisar) {
+    let ruins = 0, rede = 0, ocupada = 0;
     for (;;) {
       let r, j;
-      try { r = await fetch('/api/ler', { method: 'POST', headers: { 'content-type': 'application/json' }, body: corpo }); j = await r.json(); }
-      catch { j = { code: 'rede', erro: 'Sem conexão com o servidor de leitura.' }; }
+      try { r = await fetch('/api/ler', { method: 'POST', headers: { 'content-type': 'application/json' }, body: corpo, signal: sinal }); j = await r.json(); }
+      catch { if (sinal.aborted) throw parou(); j = r?.status === 504 ? { code: 'ocupado', erro: 'O servidor passou do tempo' } : { code: 'rede', erro: 'Sem conexão com o servidor de leitura.' }; }
       if (r?.ok && j.leitura) return j;
-      if (j.code === 'ocupado' && espera++ < 3) { avisar(j.espera || 10); await pausa(j.espera || 10); continue; }
-      if (['resposta_invalida', 'rede'].includes(j.code) && fora++ < 1) continue;
+      if (j.code === 'ocupado') { const s = Math.max(j.espera || 8, Math.min(60, 8 * 2 ** Math.min(ocupada++, 3))); avisar({ motivo: j.erro, s, vez: ocupada }); await pausa(s, sinal); avisar(null); continue; }
+      if (j.code === 'resposta_invalida' && ruins++ < 2) continue;
+      if (j.code === 'rede' && rede++ < 3) { await pausa(5, sinal); continue; }
       throw Object.assign(new Error(j.erro || 'A IA não respondeu.'), { code: j.code });
     }
   }
-  async function ler(paginas, problemas, aoAvancar) {
+  // "prontas" guarda as páginas já lidas: quem para e tenta de novo não começa do zero
+  async function ler(paginas, problemas, prontas, sinal, aoAvancar) {
     const imagens = []; for (const pg of paginas.values()) imagens.push(await emTexto(pg.tela));
-    const total = imagens.length, partes = new Array(total), orientacoes = problemas.slice(0, 10).map(p => ({ fornecedor: p.fornecedor, desc: p.desc }));
-    let prox = 1, prontas = 0, falha = null, modelo = '';
-    aoAvancar(0, total);
+    const total = imagens.length, orientacoes = problemas.slice(0, 10).map(p => ({ fornecedor: p.fornecedor, desc: p.desc }));
+    let prox = 1, falha = null;
+    const conta = () => prontas.filter(Boolean).length;
+    aoAvancar(conta(), total);
     await Promise.all(Array.from({ length: Math.min(LADO, total) }, async () => {
       while (prox <= total && !falha) {
-        const n = prox++;
+        const n = prox++; if (prontas[n - 1]) continue;
         try {
-          const j = await pedir(JSON.stringify({ pagina: n, total, imagens: n > 1 ? [imagens[n - 2], imagens[n - 1]] : [imagens[0]], orientacoes }), s => aoAvancar(prontas, total, s));
-          partes[n - 1] = j.leitura; modelo = j.modelo; aoAvancar(++prontas, total);
+          prontas[n - 1] = await pedir(JSON.stringify({ pagina: n, total, imagens: n > 1 ? [imagens[n - 2], imagens[n - 1]] : [imagens[0]], orientacoes }), sinal, aviso => aoAvancar(conta(), total, aviso));
+          aoAvancar(conta(), total);
         } catch (e) { falha ??= e; }
       }
     }));
     if (falha) throw falha;
-    const r = juntar(partes);
+    const r = juntar(prontas.map(p => p.leitura));
     if (!r.itens.length) throw new Error('A IA não encontrou itens com preço neste PDF.');
-    return { ...r, lido_por: modelo };
+    return { ...r, lido_por: prontas[0].modelo };
   }
   return { ler };
 })();

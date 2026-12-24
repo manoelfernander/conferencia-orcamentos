@@ -41,7 +41,11 @@ Sem banco conectado, a contagem fica na memória do servidor e é **aproximada**
 
 Com a chave em um projeto do Google **sem faturamento ativado**, a cota gratuita do Google também funciona como teto.
 
-Quando a IA falha ou o limite acaba, o PDF de exemplo usa uma leitura guardada, com aviso na tela. Os outros PDFs mostram a mensagem de erro.
+Tentativas que o Gemini recusa não gastam o limite do site.
+
+## Quando a IA demora
+
+Se o Gemini está sobrecarregado, o site tenta de novo até conseguir, com cronômetro e o motivo na tela. O botão *Parar* interrompe, e as páginas já lidas são aproveitadas na próxima tentativa. Depois de parar, o PDF de exemplo oferece *Usar a leitura guardada*: ela nunca entra sozinha.
 
 ## Rodar no computador (opcional)
 

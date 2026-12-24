@@ -8,7 +8,7 @@ const certo = t => ({ candidates: [{ finishReason: 'STOP', content: { parts: [{ 
 const falso = http.createServer(async (q, r) => {
   let b = ''; for await (const p of q) b += p; b = JSON.parse(b);
   const sai = (s, j) => { r.writeHead(s, { 'content-type': 'application/json' }); r.end(JSON.stringify(j)); };
-  if (q.url === '/pipeline') { if (redisFora) return sai(500, {}); return sai(200, b.map(([c, k]) => { if (c === 'INCR') banco.set(k, (banco.get(k) || 0) + 1); return { result: c === 'INCR' ? banco.get(k) : 1 }; })); }
+  if (q.url === '/pipeline') { if (redisFora) return sai(500, {}); return sai(200, b.map(([c, k]) => { if (c === 'DECR') banco.set(k, banco.get(k) - 1); if (c === 'INCR') banco.set(k, (banco.get(k) || 0) + 1); return { result: c === 'INCR' ? banco.get(k) : 1 }; })); }
   pedidos.push({ url: q.url, chave: q.headers['x-goog-api-key'], b });
   const erro = (code, status, message, details = []) => sai(code, { error: { code, status, message, details } });
   if (modo === 'esquema' && b.generationConfig.responseFormat) return erro(400, 'INVALID_ARGUMENT', 'Unknown name "responseFormat"');
@@ -49,6 +49,7 @@ await teste('limite por visitante e limite do dia (memória)', async () => {
 await teste('limite com Redis', async () => {
   Object.assign(process.env, { KV_REST_API_URL: base, KV_REST_API_TOKEN: 't', LIMITE_PAGINAS_DIA: '3' }); const v = async ip => (await manda(bom, { 'x-real-ip': ip }))[0];
   assert.deepEqual([await v('a'), await v('a'), await v('a'), await v('a'), await v('b'), await v('c')], [200, 200, 429, 429, 200, 429]); assert(![...banco.keys()].some(k => /:a$|:b$/.test(k))); });
+await teste('tentativa recusada pelo Google devolve a página', async () => { banco.clear(); for (let i = 0; i < 5; i++) await espera('cinco', 503, 'ocupado'); assert(banco.size === 2 && [...banco.values()].every(v => v === 0)); });
 await teste('Redis fora do ar não libera uso', async () => { redisFora = true; const n = pedidos.length; assert.equal((await manda())[1].code, 'contador'); assert.equal(pedidos.length, n); });
 await teste('página de verificação não mostra a chave', async () => { const t = await GET().text(); assert(!t.includes('chave-de-teste')); assert.match(t, /"chave_configurada":true/); });
 await teste('sem chave configurada', async () => { delete process.env.GEMINI_API_KEY; assert.equal((await manda())[1].code, 'configuracao'); });

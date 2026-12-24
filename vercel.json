@@ -4,7 +4,7 @@
   "buildCommand": "",
   "installCommand": "",
   "outputDirectory": "public",
-  "functions": { "api/ler.mjs": { "maxDuration": 150 } },
+  "functions": { "api/ler.mjs": { "maxDuration": 300 } },
   "headers": [
     {
       "source": "/(.*)",
