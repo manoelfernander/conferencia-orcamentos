@@ -198,7 +198,8 @@ const Motor = (() => {
   const norma = t => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   // a IA às vezes repete o acabamento em "configuracao" ou põe a versão do produto em "medidas"
   function arrumar(i) {
-    const r = { ...i, codigo: String(i.codigo).trim() };
+    const r = { ...i, codigo: String(i.codigo).trim(), precos: i.precos.map(p => ({ ...p, acabamento: String(p.acabamento ?? '').replace(/[\s.*]+$/, '').trim() })) };
+    if (/[×x]/i.test(r.configuracao || '') && !/[a-wyz]{3,}/i.test(r.configuracao)) { r.medidas ||= r.configuracao; r.configuracao = ''; } // só dimensões
     if (r.configuracao && i.precos.some(p => norma(p.acabamento) === norma(r.configuracao))) r.configuracao = '';
     if (!r.configuracao && /[a-z]{4,}/i.test(r.medidas || '')) { r.configuracao = r.medidas; r.medidas = ''; }
     return r;
@@ -221,6 +222,7 @@ const Motor = (() => {
         l.motivos.push(traco ? 'Traço no PDF: variação não oferecida.' : 'O fornecedor não publica este preço. É preciso pedir cotação.');
         continue;
       }
+      l.riscado = numero(String(p.preco_riscado ?? '').replace('R$', '').trim());
       usar(i.pagina, texto); if (p.preco_riscado) usar(i.pagina, String(p.preco_riscado).replace('R$', '').trim());
       const achado = pg.localizar(i.codigo, p.acabamento, texto, codigos);
       if (achado) l.recortes.push([i.pagina, achado]);
@@ -232,26 +234,48 @@ const Motor = (() => {
 
     const acha = c => linhas.filter(l => l.codigo === norma(c.codigo).replace(/ /g, '-').toUpperCase() || l.codigo === String(c.codigo).trim()).filter(l => norma(l.acabamento) === norma(c.acabamento) && l.preco);
     const aplicados = new Set(); // avisos do PDF que viraram correção: código e preço
-    for (const c of leitura.promocoes || []) for (const l of acha(c)) { l.ate = data(c.valido_ate); marcar(l, 'Alerta', `Preço promocional, só até ${c.valido_ate}.`); }
+    for (const c of leitura.promocoes || []) for (const l of acha(c)) { l.ate = data(c.valido_ate); marcar(l, 'Alerta', `Preço promocional, só até ${c.valido_ate}.`); if (!l.ate || !paginas.get(c.pagina)?.palavras.some(w => w.text.includes(c.valido_ate))) marcar(l, 'Conferir', 'O prazo da promoção lido pela IA não está no texto desta página.'); }
     for (const c of leitura.correcoes || []) {
-      const alvo = acha(c), preco = String(c.preco ?? '').replace('R$', '').trim(), pg = paginas.get(c.pagina);
-      if (alvo.length) { aplicados.add(alvo[0].codigo + '|'); if (preco) { aplicados.add(alvo[0].codigo + '|' + preco); usar(c.pagina, preco); } }
-      if (!alvo.length) avisos.push(`Correção sem item correspondente: ${c.trecho}`);
-      const aviso = preco && pg ? pg.localizarAviso(c.codigo, preco) : null, prova = aviso ? [[c.pagina, aviso]] : [];
+      const alvo = acha(c), preco = String(c.preco ?? '').replace('R$', '').trim(), valor = numero(preco), pg = paginas.get(c.pagina);
+      if (!alvo.length) { avisos.push(`Correção sem item correspondente: ${c.trecho}`); continue; }
+      const aviso = preco && pg ? pg.localizarAviso(alvo[0].codigo, preco) : null, prova = aviso ? [[c.pagina, aviso]] : [];
+      // o tipo sai do texto do PDF, não da palavra da IA; o trecho copiado por ela só vale se o texto não for achado
+      const escrito = pg?.avisosDe(new Set([alvo[0].codigo])).find(x => valor !== null ? x.precos.includes(preco) : !x.precos.length)?.texto || String(c.trecho || '');
+      const quando = escrito.match(/\d{2}\/\d{2}\/\d{4}/)?.[0] || c.data, dq = data(quando);
+      const tipo = valor === null ? (/\blinha\b|descontinua|encerra/i.test(escrito) ? 'sai_de_linha' : '') : dq && /depois de|ap[óo]s|a partir d|volta a valer|passa a/i.test(escrito) ? 'preco_futuro' : c.tipo === 'preco_futuro' && dq ? 'preco_futuro' : 'substitui_preco';
+      if (!tipo || (tipo === 'sai_de_linha' && !dq)) continue; // não entendeu: a rede de segurança abaixo segura o item
+      aplicados.add(alvo[0].codigo + '|' + (preco || '')); if (preco) usar(c.pagina, preco);
       for (const l of alvo) {
-        if (c.tipo === 'substitui_preco' && numero(preco) !== null) {
+        if (tipo === 'substitui_preco') {
           marcar(l, 'Alerta', `Errata da página ${c.pagina}: vale ${preco}. O impresso na página ${l.pagina} era ${l.texto}.`);
-          Object.assign(l, { preco: numero(preco), texto: preco, errata: true }); l.recortes.push(...prova);
+          if (l.ate || l.riscado) marcar(l, 'Bloqueado', 'O item também está em promoção. Confira qual preço vale e até quando.');
+          Object.assign(l, { preco: valor, texto: preco, errata: true }); l.recortes.push(...prova);
           if (!aviso) marcar(l, 'Bloqueado', 'A segunda leitura não achou o preço da errata.');
-        } else if (c.tipo === 'sai_de_linha') { l.ate = data(c.data); marcar(l, 'Alerta', `Sai de linha: pedidos só até ${c.data}.`); }
-        else if (c.tipo === 'preco_futuro' && numero(preco) !== null) {
-          const d = data(c.data), novo = { ...l, preco: numero(preco), texto: preco, de: d ? new Date(+d + 864e5) : null, ate: null, situacao: 'Liberado', motivos: [], recortes: prova };
-          marcar(novo, 'Alerta', `Preço normal, volta a valer depois de ${c.data}.`);
+        } else if (tipo === 'sai_de_linha') { l.ate = dq; marcar(l, 'Alerta', `Sai de linha: pedidos só até ${quando}.`); }
+        else {
+          const inclui = /a partir d/i.test(escrito), de = new Date(+dq + (inclui ? 0 : 864e5));
+          const novo = { ...l, preco: valor, texto: preco, riscado: null, de, ate: null, situacao: 'Liberado', motivos: [], sugestao: null, recortes: prova };
+          const fim = new Date(+de - 864e5);
+          if (l.ate && +l.ate !== +fim) marcar(l, 'Conferir', `O prazo da promoção não combina com o aviso da página ${c.pagina}, que cita ${quando}.`);
+          l.ate ||= fim;
+          marcar(novo, 'Alerta', inclui ? `Preço que passa a valer em ${quando}.` : `Preço normal, volta a valer depois de ${quando}.`);
           if (!aviso) marcar(novo, 'Bloqueado', 'A segunda leitura não achou o preço futuro.');
           linhas.splice(linhas.indexOf(l) + 1, 0, novo);
         }
       }
     }
+    for (const l of linhas) if (l.riscado) {
+      if (l.riscado <= l.preco) marcar(l, 'Conferir', 'O preço riscado não é maior que o preço atual. Confira qual dos dois vale.');
+      else if (!l.ate && !l.errata) marcar(l, 'Conferir', 'Há um preço riscado, mas a IA não achou o prazo da promoção.');
+    }
+    // na mesma tabela, um item com menos colunas que os outros: a IA pode ter esquecido uma célula sem preço
+    for (const i of itens) {
+      const meus = new Set(itens.filter(x => x.codigo === i.codigo).flatMap(x => x.precos.map(p => p.acabamento)));
+      const outras = new Set(itens.filter(x => x.pagina === i.pagina && x.codigo !== i.codigo && x.precos.filter(p => meus.has(p.acabamento)).length >= 3).flatMap(x => x.precos.map(p => p.acabamento)));
+      const falta = [...outras].filter(a => !meus.has(a));
+      if (falta.length && i === itens.find(x => x.codigo === i.codigo)) avisos.push(`Página ${i.pagina}: ${i.produto} (${i.codigo}) ficou sem ${falta.join(', ')}, que aparece nos outros itens da tabela.`);
+    }
+    if (!inicio) avisos.push('A IA não achou a data em que a tabela começa a valer.');
 
     // rede de segurança sem IA: aviso no texto do PDF que cita um item e não foi aplicado segura o preço
     for (const [num, pg] of paginas) for (const a of pg.avisosDe(codigos)) {
