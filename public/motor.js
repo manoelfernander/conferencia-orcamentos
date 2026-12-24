@@ -137,6 +137,18 @@ const Motor = (() => {
       }
       return null;
     }
+    // linhas de texto corrido que citam um código conhecido; "solto" = o código vem entre parênteses ou com pontuação
+    avisosDe(codigos) {
+      const r = [], vistas = new Set();
+      for (const w of this.palavras) for (const codigo of codigos) {
+        if (!w.text.includes(codigo) || codigo.length < 3) continue;
+        const linha = this.linha(w.y), solto = w.text !== codigo && !/^[A-Za-z0-9-]/.test(w.text.split(codigo)[1] || '');
+        const k = codigo + Math.round(w.y); if (linha.length <= 5 || vistas.has(k)) continue; vistas.add(k);
+        const precos = linha.map(p => p.text.replace(/\.$/, '')).filter(t => PRECO.test(t));
+        if (solto || precos.length) r.push({ codigo, solto, precos, texto: linha.map(p => p.text).join(' ').replace(/^[^\p{L}\d]+/u, '') });
+      }
+      return r;
+    }
     precos() { const c = new Map(); for (const p of this.palavras) if (PRECO.test(p.text)) c.set(p.text, (c.get(p.text) || 0) + 1); return c; }
     recorte(a) {
       const k = this.escala;
@@ -183,8 +195,16 @@ const Motor = (() => {
     l.motivos.push(motivo);
   }
 
+  const norma = t => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  // a IA às vezes repete o acabamento em "configuracao" ou põe a versão do produto em "medidas"
+  function arrumar(i) {
+    const r = { ...i, codigo: String(i.codigo).trim() };
+    if (r.configuracao && i.precos.some(p => norma(p.acabamento) === norma(r.configuracao))) r.configuracao = '';
+    if (!r.configuracao && /[a-z]{4,}/i.test(r.medidas || '')) { r.configuracao = r.medidas; r.medidas = ''; }
+    return r;
+  }
   function aplicar(leitura, paginas) {
-    const inicio = data(leitura.documento?.vigencia_inicio), itens = leitura.itens.filter(i => paginas.has(i.pagina));
+    const inicio = data(leitura.documento?.vigencia_inicio), itens = leitura.itens.filter(i => paginas.has(i.pagina)).map(arrumar);
     const codigos = new Set(itens.map(i => i.codigo)), medidas = new Map(), usados = new Map([...paginas.keys()].map(n => [n, new Map()]));
     const usar = (n, p) => { const m = usados.get(n); if (m && p) m.set(p, (m.get(p) || 0) + 1); };
     for (const i of itens) medidas.set(i.produto, (medidas.get(i.produto) || new Set()).add(i.medidas));
@@ -210,11 +230,12 @@ const Motor = (() => {
       if (!texto.includes(',')) marcar(l, 'Alerta', `Impresso sem centavos (${texto}). Interpretado como ${reais(l.preco)}.`);
     }
 
-    const acha = c => linhas.filter(l => l.codigo === c.codigo && l.acabamento === c.acabamento && l.preco);
+    const acha = c => linhas.filter(l => l.codigo === norma(c.codigo).replace(/ /g, '-').toUpperCase() || l.codigo === String(c.codigo).trim()).filter(l => norma(l.acabamento) === norma(c.acabamento) && l.preco);
+    const aplicados = new Set(); // avisos do PDF que viraram correção: código e preço
     for (const c of leitura.promocoes || []) for (const l of acha(c)) { l.ate = data(c.valido_ate); marcar(l, 'Alerta', `Preço promocional, só até ${c.valido_ate}.`); }
     for (const c of leitura.correcoes || []) {
       const alvo = acha(c), preco = String(c.preco ?? '').replace('R$', '').trim(), pg = paginas.get(c.pagina);
-      if (preco) usar(c.pagina, preco);
+      if (alvo.length) { aplicados.add(alvo[0].codigo + '|'); if (preco) { aplicados.add(alvo[0].codigo + '|' + preco); usar(c.pagina, preco); } }
       if (!alvo.length) avisos.push(`Correção sem item correspondente: ${c.trecho}`);
       const aviso = preco && pg ? pg.localizarAviso(c.codigo, preco) : null, prova = aviso ? [[c.pagina, aviso]] : [];
       for (const l of alvo) {
@@ -229,6 +250,19 @@ const Motor = (() => {
           if (!aviso) marcar(novo, 'Bloqueado', 'A segunda leitura não achou o preço futuro.');
           linhas.splice(linhas.indexOf(l) + 1, 0, novo);
         }
+      }
+    }
+
+    // rede de segurança sem IA: aviso no texto do PDF que cita um item e não foi aplicado segura o preço
+    for (const [num, pg] of paginas) for (const a of pg.avisosDe(codigos)) {
+      const novos = a.precos.filter(p => !aplicados.has(a.codigo + '|' + p) && (usados.get(num).get(p) || 0) < pg.precos().get(p));
+      if (a.precos.length ? !novos.length : aplicados.has(a.codigo + '|')) continue;
+      const doItem = linhas.filter(l => l.codigo === a.codigo && l.preco), citados = doItem.filter(l => ` ${norma(a.texto)} `.includes(` ${norma(l.acabamento)} `));
+      if (citados.length || (a.solto && doItem.length)) novos.forEach(p => usar(num, p)); // já virou bloqueio: não repete na lista de avisos
+      for (const l of citados.length ? citados : a.solto ? doItem : []) {
+        marcar(l, novos.length ? 'Bloqueado' : 'Conferir', `A página ${num} tem um aviso sobre este item que a IA não aplicou: “${a.texto}”`);
+        if (novos.length === 1 && !/\d{2}\/\d{2}/.test(a.texto)) { l.sugestao = numero(novos[0]); l.sugestaoAviso = num; }
+        if (novos.length) { const p = pg.localizarAviso(a.codigo, novos[0]); if (p) l.recortes.push([num, p]); }
       }
     }
 

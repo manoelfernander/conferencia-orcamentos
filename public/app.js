@@ -97,7 +97,7 @@ async function lerDoc(d) {
   Object.assign(d, { leitura, linhas, avisos, estado: 'pronto', pct: 100, fornecedor: leitura.documento.fornecedor || d.nome.replace(/\.pdf$/i, '') });
   linhas.forEach((l, i) => { l.doc = d; l.id = [i, l.codigo, l.variacao, l.texto].join('|'); if (dec[l.id]) l.dec = dec[l.id]; });
   registro = null;
-  d.texto = `${pl(linhas.length, 'linha', 'linhas')}, ${pl(linhas.filter(pendente).length, 'pendência', 'pendências')}`;
+  d.texto = `${pl(linhas.length, 'linha', 'linhas')}, ${pl(linhas.filter(pendente).length, 'pendência', 'pendências')}${avisos.length ? `, ${pl(avisos.length, 'aviso', 'avisos')}` : ''}`;
 }
 const tempoDe = d => (d.gasto || 0) + (d.inicio ? Math.round((Date.now() - d.inicio) / 1000) : 0);
 const duracao = s => s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`;
@@ -142,7 +142,7 @@ function desenharFicha() {
 <p class="peq suave">${esc(l.doc.fornecedor)} · página ${l.pagina}${l.de ? ' · vale de ' + dia(l.de) : ''}${l.ate ? ' até ' + dia(l.ate) : ''}</p>
 ${l.imgs.map(([n, s]) => `<figure class="recorte" style="margin-inline:0"><img src="${s}" alt="Recorte da página ${n} do PDF com o preço marcado"><figcaption>Página ${n} do PDF</figcaption></figure>`).join('') || (sem ? '' : '<p class="peq erro" style="margin:16px 0">Sem recorte: o valor não foi localizado na página. Confira no PDF original.</p>')}
 ${l.motivos.length ? `<ul class="motivos">${l.motivos.map(m => `<li>${esc(m)}</li>`).join('')}</ul>` : '<p>A IA e a segunda leitura concordam, e nenhuma regra disparou.</p>'}
-${l.sugestao ? `<p style="margin-top:8px"><b>Sugestão:</b> ${reais(l.sugestao)}, com um dígito a mais ou a menos. Confirme com o fornecedor.</p>` : ''}
+${l.sugestao ? `<p style="margin-top:8px"><b>Sugestão:</b> ${reais(l.sugestao)}, ${l.sugestaoAviso ? `o valor do aviso na página ${l.sugestaoAviso}. Leia o aviso antes de corrigir.` : 'com um dígito a mais ou a menos. Confirme com o fornecedor.'}</p>` : ''}
 <div class="corr"><label for="novo-preco">${sem ? 'Informar preço' : 'Preço correto'}<input id="novo-preco" inputmode="decimal" autocomplete="off" value="${val !== null ? val.toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : ''}"></label><button class="bt ${l.sugestao ? 'p' : ''}" data-dec="corrigir">${sem ? 'Usar este preço' : 'Corrigir'}</button></div><p class="erro peq" id="erro-preco" role="alert"></p>
 <div class="linha-bt" style="margin-top:10px">${pendente(l) || l.dec ? `<button class="bt ${pendente(l) && !l.sugestao ? 'p' : ''}" data-dec="aprovar" ${sem ? 'hidden' : ''}>Aprovar como está</button>` : ''}${sem && !l.dec ? '' : '<button class="bt" data-dec="nao">Não usar</button>'}${l.dec ? '<button class="bt lk" data-dec="desfazer">Desfazer decisão</button>' : ''}</div>
 <div style="border-top:1px solid var(--fio);margin-top:20px;padding-top:10px"><button class="bt lk" id="add-prob">Inserir novo problema</button></div>`;
@@ -169,7 +169,8 @@ async function decidir(tipo) {
 function desenharRevisar() {
   const t = todas(), d = t.filter(l => l.dec), p = t.filter(pendente);
   $('sub-revisar').textContent = d.length ? `${pl(d.length, 'decisão registrada', 'decisões registradas')}. Veja o antes e o depois de cada uma.` : 'Você não alterou nenhum preço.';
-  $('pend').innerHTML = p.length ? `<div class="avisos"><b>${pl(p.length, 'linha ainda está pendente', 'linhas ainda estão pendentes')}</b> e não entra${p.length > 1 ? 'm' : ''} na planilha: ${p.slice(0, 5).map(l => esc(`${l.produto} (${l.variacao})`)).join(', ')}${p.length > 5 ? ' e outras' : ''}.</div>` : '';
+  const av = docs.filter(d => d.estado === 'pronto').flatMap(d => d.avisos);
+  $('pend').innerHTML = (av.length ? `<div class="avisos"><b>Confira no PDF antes de confirmar: a IA pode ter pulado algo</b><ul>${av.map(a => `<li>${esc(a)}</li>`).join('')}</ul></div>` : '') + (p.length ? `<div class="avisos"><b>${pl(p.length, 'linha ainda está pendente', 'linhas ainda estão pendentes')}</b> e não entra${p.length > 1 ? 'm' : ''} na planilha: ${p.slice(0, 5).map(l => esc(`${l.produto} (${l.variacao})`)).join(', ')}${p.length > 5 ? ' e outras' : ''}.</div>` : '');
   $('rol').hidden = !d.length;
   $('rol').innerHTML = `<table><thead><tr><th>Produto</th><th>Decisão</th><th class="d">Lido no PDF</th><th class="d">Na planilha</th></tr></thead><tbody>${d.map(l => `<tr><td><b>${esc(l.produto)}</b><br><span class="peq suave">${esc(l.variacao)}</span></td><td>${DEC[l.dec.tipo]}</td><td class="d num">${esc(l.preco !== null ? reais(l.preco) : l.texto)}</td><td class="d num"><b>${esc(l.dec.tipo === 'nao' ? 'fora' : reais(precoFinal(l)))}</b></td></tr>`).join('')}</tbody></table>`;
   $('nome').value ||= guarda.ler('nome') || '';
@@ -193,6 +194,8 @@ function desenharExportar() {
 $('baixar').onclick = async () => {
   const t = todas(), p = t.filter(pendente), com = $('incluir-sem').checked;
   if (p.length && !await perguntar({ titulo: 'Deseja prosseguir mesmo assim?', sim: 'Baixar sem as pendentes', nao: 'Voltar e resolver', corpo: `<p>${pl(p.length, 'linha pendente vai', 'linhas pendentes vão')} ficar fora da planilha:</p><ul class="motivos" style="margin-top:10px">${p.slice(0, 6).map(l => `<li>${esc(l.produto)}, ${esc(l.variacao)}: ${esc(reais(l.preco))}</li>`).join('')}${p.length > 6 ? `<li>e mais ${p.length - 6}</li>` : ''}</ul>` })) { if (passo === 3) { filtro = 'pendentes'; atual = null; ir(1); } return; }
+  const av = docs.filter(d => d.estado === 'pronto').flatMap(d => d.avisos);
+  if (av.length && !await perguntar({ titulo: 'A IA pode ter pulado algo', sim: 'Já conferi, baixar', nao: 'Voltar e conferir', corpo: `<p>Confira no PDF antes de usar a planilha:</p><ul class="motivos" style="margin-top:10px">${av.slice(0, 6).map(a => `<li>${esc(a)}</li>`).join('')}${av.length > 6 ? `<li>e mais ${av.length - 6}</li>` : ''}</ul>` })) return;
   const bt = $('baixar'); bt.disabled = true; $('msg-baixar').textContent = 'Gerando a planilha…';
   try {
     const base = l => ({ fornecedor: l.doc.fornecedor, codigo: l.codigo, produto: l.produto, variacao: l.variacao }), usadas = t.filter(l => entra(l) || (com && semPreco(l)));
