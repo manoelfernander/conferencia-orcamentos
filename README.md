@@ -35,7 +35,9 @@ O limite conta páginas lidas pela IA. O PDF de exemplo usa 5.
 | --- | --- | --- |
 | `LIMITE_PAGINAS_DIA` | 60 | total do site por dia |
 | `LIMITE_PAGINAS_VISITANTE` | 30 | por visitante, por dia |
-| `GEMINI_MODELO` | `gemini-3.8-flash` | trocar o modelo sem mexer no código |
+| `GEMINI_MODELO` | `gemini-3.8-flash` | modelo principal |
+| `GEMINI_MODELO_RESERVA` | `gemini-3.5-flash-lite` | modelo reserva |
+| `GEMINI_RACIOCINIO` | `low` | `low`, `medium` ou `high`: mais alto pode ler melhor, mas demora mais |
 
 Sem banco conectado, a contagem fica na memória do servidor e é **aproximada**: zera quando a Vercel reinicia a função. Para um limite exato, conecte um Redis em *Storage > Upstash for Redis*, ligue-o ao projeto e refaça o deploy. O código o reconhece sozinho.
 
@@ -43,9 +45,15 @@ Com a chave em um projeto do Google **sem faturamento ativado**, a cota gratuita
 
 Tentativas que o Gemini recusa não gastam o limite do site.
 
-## Quando a IA demora
+## Quando a IA demora ou falha
 
-Se o Gemini está sobrecarregado, o site tenta de novo até conseguir, com cronômetro e o motivo na tela. O botão *Parar* interrompe, e as páginas já lidas são aproveitadas na próxima tentativa. Depois de parar, o PDF de exemplo oferece *Usar a leitura guardada*: ela nunca entra sozinha.
+O PDF inteiro vai em **uma chamada**, para economizar a cota gratuita do Google, que é contada por pedido e por modelo.
+
+1. Tenta o modelo principal (`GEMINI_MODELO`), até 3 vezes.
+2. Se ele estiver sobrecarregado ou sem cota, passa para o reserva (`GEMINI_MODELO_RESERVA`), até 3 vezes.
+3. Se nenhum responder, mostra o motivo e o botão *Tentar de novo*.
+
+A tela mostra o cronômetro, o motivo de cada espera e, no fim, o modelo que leu. No PDF de exemplo aparece também *Usar a leitura guardada*, que nunca entra sozinha.
 
 ## Rodar no computador (opcional)
 
@@ -56,7 +64,7 @@ Com o Node.js 22 ou mais novo, copie `.env.example` com o nome `.env`, preencha 
 | Arquivo | O que faz |
 | --- | --- |
 | `api/ler.mjs` | única parte no servidor: guarda as instruções da IA, chama o Gemini e controla o limite |
-| `public/ia.js` | envia cada página para a leitura |
+| `public/ia.js` | envia as páginas para a leitura e controla as tentativas |
 | `public/motor.js` | segunda leitura pelo código e regras |
 | `public/app.js` | telas e decisões |
 | `public/planilha.js` | gera o Excel |

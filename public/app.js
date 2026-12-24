@@ -67,7 +67,7 @@ async function processar() {
   }
   ocupado = false;
 }
-const mensagem = e => ['limite_dia', 'limite_google'].includes(e?.code) ? 'O limite de leituras pela IA de hoje foi atingido. Tente de novo amanhã.' : e?.name === 'PasswordException' ? 'O PDF está protegido por senha.' : e?.name === 'InvalidPDFException' ? 'O arquivo não abre como PDF.' : (e?.message || 'Não foi possível ler este PDF.');
+const mensagem = e => e?.code === 'limite_google' ? `${e.message} Ela volta na próxima madrugada.` : e?.code === 'limite_dia' ? `${e.message} Tente de novo amanhã.` : e?.name === 'PasswordException' ? 'O PDF está protegido por senha.' : e?.name === 'InvalidPDFException' ? 'O arquivo não abre como PDF.' : (e?.message || 'Não foi possível ler este PDF.');
 async function lerDoc(d) {
   const passoA = (t, p) => { d.texto = t; d.pct = p; desenharArquivos(); };
   d.estado = 'lendo'; passoA('Abrindo o PDF', 4);
@@ -85,9 +85,9 @@ async function lerDoc(d) {
   d.origem = d.usarReserva && d.temReserva ? 'reserva' : leitura ? 'salva' : 'vivo'; d.refazer = d.usarReserva = false;
   if (!leitura) {
     d.parar = new AbortController(); d.prontas ||= []; d.gasto ||= 0; d.inicio = Date.now();
-    const relogio = setInterval(() => { const e = $('tempo-' + docs.indexOf(d)); if (e) e.textContent = duracao(tempoDe(d)); }, 1000);
+    const relogio = setInterval(() => { const e = $('tempo-' + docs.indexOf(d)); if (!e) return; e.textContent = duracao(tempoDe(d)); d.pct = 35 + 58 * (1 - Math.exp(-(Date.now() - d.inicio) / 45000)); e.closest('.arq').querySelector('.barra i').style.width = d.pct + '%'; }, 1000);
     try {
-      leitura = await IA.ler(d.paginas, problemas.filter(p => p.usar), d.prontas, d.parar.signal, (n, t, a) => passoA(`${a ? `${a.motivo}. Tentativa ${a.vez + 1} em ${a.s} s` : 'Leitura pela IA'} · ${n} de ${t} páginas prontas`, 35 + 60 * n / t));
+      leitura = await IA.ler(d.paginas, problemas.filter(p => p.usar), d.prontas, d.parar.signal, (de, ate, a) => passoA(!a ? `A IA está lendo ${de === ate ? `a página ${de}` : `as páginas ${de} a ${ate}`}` : a.troca ? `${a.motivo.replace(/\.$/, '')}. Tentando o modelo reserva` : `${a.motivo.replace(/\.$/, '')}. Tentativa ${a.vez} de 3 em ${a.s} s`, d.pct < 35 ? 35 : d.pct));
       leitura.segundos = tempoDe(d); d.prontas = null; d.gasto = 0; guarda.por('lei:' + d.sha, leitura);
     } catch (e) { d.gasto = tempoDe(d); throw e; }
     finally { clearInterval(relogio); d.inicio = 0; d.parar = null; }
