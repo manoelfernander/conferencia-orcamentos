@@ -1,0 +1,8 @@
+{
+  "name": "conferencia-orcamentos",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Protótipo que lê tabelas de preço em PDF, confere cada preço e gera uma planilha.",
+  "scripts": { "local": "node --env-file=.env local.mjs", "test": "node testes/api.mjs" }
+}

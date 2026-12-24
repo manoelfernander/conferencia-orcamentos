@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Conferência de tabelas de preço</title>
+<meta name="description" content="Protótipo que lê tabelas de preço de fornecedores em PDF, confere cada preço e gera uma planilha Excel.">
+<link rel="icon" href="icone.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+@font-face{font-family:'Work Sans';font-weight:100 900;font-display:swap;src:url(lib/work-sans.woff2) format('woff2')}
+:root{color-scheme:light dark;--fundo:light-dark(#F6F6F4,#171918);--papel:light-dark(#FFFFFF,#202322);--tinta:light-dark(#232827,#ECEDEB);--suave:light-dark(#5F6664,#A6ADAA);--fio:light-dark(#E0E1DD,#363B39);--marca:light-dark(#F0F0ED,#2B2F2D);--acao:light-dark(#1F3D38,#3B8F7E);--link:light-dark(#1F3D38,#8CCDBD);
+--verm:light-dark(#A63A24,#EC8A73);--verm-f:light-dark(#FBEAE5,#3D2520);--lar:light-dark(#9A5310,#F0A95E);--lar-f:light-dark(#FDF0E0,#3C2D1B);--ama:light-dark(#766000,#EBCF5B);--ama-f:light-dark(#FFF8DC,#36321B);--ver:light-dark(#2B6B5E,#7CC7B5);--ver-f:light-dark(#EAF3EF,#20332E);--cin:light-dark(#5E6664,#B4BDBA);--cin-f:light-dark(#EEEEEB,#2E3331)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--fundo);color:var(--tinta);font:16px/1.5 'Work Sans',Arial,sans-serif;overflow-x:clip}
+h1,h2,h3,p{margin:0}h1{font-size:22px;font-weight:600}h2{font-size:26px;line-height:1.2;font-weight:600}h3{font-size:17px;font-weight:600}
+button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}
+:focus-visible{outline:3px solid var(--acao);outline-offset:2px}[hidden]{display:none!important}
+.bt{min-height:44px;padding:9px 18px;border-radius:8px;border:1px solid var(--fio);background:var(--papel);font-weight:500}
+.bt.p{background:var(--acao);border-color:var(--acao);color:#fff}.bt:disabled{opacity:.5;cursor:default}.bt.lk{border:0;background:none;color:var(--link);padding:9px 4px;text-decoration:underline;text-underline-offset:3px}
+.selo{display:inline-block;padding:2px 10px;border-radius:5px;font-size:14px;font-weight:600;white-space:nowrap}
+.Bloqueado{background:var(--verm-f);color:var(--verm)}.Conferir{background:var(--lar-f);color:var(--lar)}.Alerta{background:var(--ama-f);color:var(--ama)}.Liberado{background:var(--ver-f);color:var(--ver)}.Sem{background:var(--cin-f);color:var(--cin)}
+.suave{color:var(--suave)}.peq{font-size:14px}.num{font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.topo{background:var(--papel);border-bottom:1px solid var(--fio);padding:12px 24px;display:flex;flex-wrap:wrap;gap:10px 28px;align-items:center;justify-content:space-between}
+.passos{display:flex;gap:4px;list-style:none;margin:0;padding:0;font-size:14px;flex-wrap:wrap}
+.passos li{padding:6px 12px;color:var(--suave)}.passos li.on{color:var(--tinta);font-weight:600;box-shadow:inset 0 -3px #D9A62E}
+.dir{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center}
+main{max-width:1240px;margin:0 auto;padding:28px 24px 60px}
+</style>
+<header class="topo"><h1>Conferência de tabelas de preço</h1><div class="dir"><ol class="passos" id="passos"><li>Enviar</li><li>Conferir</li><li>Revisar</li><li>Exportar</li></ol><button class="bt" id="ver-prob">Problemas registrados <span class="num" id="n-prob">0</span></button></div></header>
+<main>
+<style>
+.solta{display:block;border:2px dashed var(--suave);border-radius:12px;background:var(--papel);padding:52px 24px;text-align:center;cursor:pointer}
+.solta.sobre{background:var(--marca);border-color:var(--acao)}.solta strong{display:block;font-size:24px;font-weight:600;margin-bottom:6px}
+.solta input{position:absolute;opacity:0;width:1px;height:1px}.solta:focus-within{outline:3px solid var(--acao);outline-offset:3px}
+.arq{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;align-items:center;padding:16px 20px;background:var(--papel);border:1px solid var(--fio);border-radius:10px;margin-top:12px}
+.arq b{overflow-wrap:anywhere}.barra{grid-column:1/-1;height:6px;border-radius:3px;background:var(--cin-f);overflow:hidden}.barra i{display:block;height:100%;background:var(--acao);transition:width .3s}
+.erro{color:var(--verm)}.linha-bt{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:22px}
+</style>
+<section id="t-enviar">
+<label class="solta" id="solta"><input type="file" id="arquivos" accept="application/pdf,.pdf" multiple><strong>Solte aqui os PDFs dos fornecedores</strong><span class="suave">ou clique para escolher. Até 3 arquivos, com 4 MB e 10 páginas cada.</span></label>
+<p class="peq suave" style="margin-top:12px">Protótipo de demonstração: envie só tabelas fictícias. As páginas vão para o Google Gemini que, no plano gratuito, pode usar o conteúdo para melhorar os serviços do Google.</p>
+<p class="erro" id="erro-envio" role="alert" style="margin-top:10px"></p>
+<div id="lista-arquivos" aria-live="polite"></div>
+<div class="linha-bt"><button class="bt p" id="ir-conferir" hidden>Conferir os preços</button></div>
+</section>
+<style>
+.cab{display:flex;flex-wrap:wrap;gap:14px 24px;align-items:end;justify-content:space-between;margin-bottom:18px}
+.filtros{display:flex;gap:8px;overflow-x:auto;padding:3px;margin-bottom:14px}
+.filtros button{flex:none;min-height:44px;border:1px solid var(--fio);background:var(--papel);border-radius:8px;padding:6px 14px}.filtros button[aria-pressed=true]{border-color:var(--tinta);box-shadow:inset 0 0 0 1px var(--tinta);font-weight:600}
+.dupla{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:20px;align-items:start}
+.itens{max-height:640px;overflow-y:auto;border:1px solid var(--fio);border-radius:10px;background:var(--papel)}
+.item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--fio);background:none;padding:12px 16px}
+.item[aria-current=true]{background:var(--marca);box-shadow:inset 3px 0 var(--tinta)}.filtros i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px}.item span:nth-child(3){font-size:14px;color:var(--suave)}.item>span:nth-child(2n){text-align:right}
+.ficha{border:1px solid var(--fio);border-radius:10px;background:var(--papel);padding:24px;position:sticky;top:16px}
+.ficha .preco{font-size:38px;font-weight:600;line-height:1.1;margin:14px 0 4px}.ficha .preco s{font-size:22px;color:var(--suave);font-weight:400;margin-right:10px}
+.recorte{overflow-x:auto;margin:18px 0;border:1px solid var(--fio);border-radius:6px;background:#fff}.recorte img{display:block;max-width:100%;max-height:150px;padding:6px}.recorte figcaption{font-size:13px;color:#4F5F5B;padding:0 8px 6px}
+.motivos{margin:0 0 4px;padding-left:20px}.motivos li{margin-bottom:4px}
+.corr{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-top:16px}.corr label{font-size:14px;font-weight:500}.corr input{display:block;width:170px;min-height:44px;font-size:18px;padding:6px 12px;border:1px solid var(--suave);border-radius:8px;background:var(--fundo)}
+.avisos{background:var(--lar-f);border-radius:10px;padding:14px 20px;margin-bottom:16px}.avisos ul{margin:6px 0 0;padding-left:20px}
+.aviso-res{background:var(--ama-f);border-radius:10px;padding:12px 20px;margin-bottom:16px}
+@media(max-width:820px){.dupla{grid-template-columns:minmax(0,1fr)}.itens{max-height:300px}.ficha{position:static;padding:18px}main{padding:20px 16px 48px}}
+</style>
+<section id="t-conferir" hidden>
+<div class="cab"><div><h2 id="tit-conferir"></h2><p class="suave" id="sub-conferir"></p></div><button class="bt p" id="ir-revisar">Revisar e confirmar</button></div>
+<div id="avisos"></div>
+<div class="filtros" id="filtros" role="group" aria-label="Filtrar por situação"></div>
+<div class="dupla"><div class="itens" id="itens"></div><div class="ficha" id="ficha"></div></div>
+</section>
+<style>
+.rol{overflow-x:auto;border:1px solid var(--fio);border-radius:10px;background:var(--papel)}
+.rol table{border-collapse:collapse;width:100%}.rol th{font-size:14px;text-align:left;color:var(--suave);font-weight:600}.rol th,.rol td{padding:12px 16px;border-bottom:1px solid var(--fio);vertical-align:top}.rol tr:last-child td{border:0}.rol .d{text-align:right;white-space:nowrap}
+.quem{margin:22px 0 0}.quem input{display:block;width:min(360px,100%);min-height:44px;font-size:16px;padding:8px 12px;border:1px solid var(--suave);border-radius:8px;background:var(--papel);margin-top:4px}
+.fim{background:var(--papel);border:1px solid var(--fio);border-radius:12px;padding:32px}.fim .g{font-size:64px;line-height:1;font-weight:600}
+.op{display:flex;gap:12px;align-items:flex-start;margin:20px 0}.op input{width:22px;height:22px;margin:2px 0 0;accent-color:var(--acao);flex:none}
+@media(max-width:600px){.rol table{font-size:14px}.rol th,.rol td{padding:10px}.fim{padding:22px}}
+dialog{border:0;border-radius:14px;padding:28px;width:min(520px,calc(100vw - 32px));background:var(--papel);color:var(--tinta)}dialog::backdrop{background:rgba(10,20,18,.6)}
+dialog h2{margin-bottom:12px}.muda{display:flex;flex-wrap:wrap;gap:6px 26px;background:var(--fundo);border-radius:8px;padding:14px 18px;margin:16px 0}.muda b{display:block;font-size:24px}
+</style>
+<section id="t-revisar" hidden>
+<div class="cab"><div><h2>Confira tudo o que você decidiu</h2><p class="suave" id="sub-revisar"></p></div></div>
+<div id="pend"></div><div class="rol" id="rol"></div>
+<div class="quem"><label for="nome">Seu nome</label><input id="nome" autocomplete="name" maxlength="60"><p class="erro peq" id="erro-nome" role="alert"></p></div>
+<div class="linha-bt"><button class="bt p" id="confirmar">Confirmar as decisões</button><button class="bt" id="voltar-conferir">Voltar e ajustar</button></div>
+</section>
+<section id="t-exportar" hidden>
+<div class="fim"><p class="g num" id="fim-n"></p><h2 id="fim-t" style="margin-top:6px"></h2><p class="suave" id="fim-s" style="margin-top:6px"></p>
+<label class="op" id="op-sem"><input type="checkbox" id="incluir-sem"><span id="op-sem-t"></span></label>
+<div class="linha-bt"><button class="bt p" id="baixar">Baixar a planilha</button><button class="bt" id="voltar-rev">Voltar à conferência</button><button class="bt lk" id="novo">Começar de novo</button></div>
+<p id="msg-baixar" role="status" style="margin-top:12px"></p></div>
+</section>
+<dialog id="janela" aria-labelledby="jan-t"><h2 id="jan-t"></h2><div id="jan-c"></div><div class="linha-bt"><button class="bt p" id="jan-sim"></button><button class="bt" id="jan-nao"></button></div></dialog>
+<style>
+#prob{width:min(720px,calc(100vw - 32px));max-height:calc(100vh - 48px);overflow-y:auto}
+#prob label{display:block;font-size:14px;font-weight:500;margin-top:14px}#prob select,#prob textarea{display:block;width:100%;min-height:44px;margin-top:4px;padding:9px 12px;font-size:16px;border:1px solid var(--suave);border-radius:8px;background:var(--papel)}
+.p-lista{list-style:none;margin:12px 0 0;padding:0}.p-lista li{border-top:1px solid var(--fio);padding:14px 0}.p-lista .op{margin:8px 0 0}
+</style>
+<dialog id="prob" aria-labelledby="prob-t"><h2 id="prob-t"></h2>
+<div id="prob-form"><p class="suave" id="prob-item"></p>
+<label for="prob-tipo">Qual é o problema?</label><select id="prob-tipo"><option>A IA leu errado</option><option>Faltou um item ou uma variação</option><option>O PDF veio errado</option><option>O aviso não fazia sentido</option><option>Um erro passou sem aviso</option><option>Outro</option></select>
+<label for="prob-desc">Descreva o problema e como reconhecê-lo</label><textarea id="prob-desc" rows="3" maxlength="300" placeholder="Exemplo: este fornecedor escreve “a combinar” no lugar do preço."></textarea>
+<label class="op" style="display:flex"><input type="checkbox" id="prob-usar"><span>Avisar a IA nas próximas leituras</span></label>
+<p class="erro peq" id="prob-erro" role="alert"></p>
+<div class="linha-bt"><button class="bt p" id="prob-ok">Registrar problema</button><button class="bt" id="prob-cancela">Cancelar</button></div></div>
+<div id="prob-ver"><p class="suave">Ficam guardados só neste navegador. Os marcados vão como orientação para a IA, que continua proibida de mudar valores. As regras do código não mudam sozinhas.</p><div id="prob-rep"></div><ul class="p-lista" id="prob-lista"></ul>
+<div class="linha-bt"><button class="bt p" id="prob-novo">Inserir novo problema</button><button class="bt" id="prob-fecha">Fechar</button></div></div></dialog>
+</main>
+<script src="lib/pdf.min.js"></script>
+<script src="motor.js"></script>
+<script src="ia.js"></script>
+<script src="planilha.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
